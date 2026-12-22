@@ -7,9 +7,6 @@ Page {
     id: calendarPage
     anchors.fill: parent
 
-    // Events with DisplayLabels that end in this string, will be removed when this page opens
-    readonly property string afvallerLabel: '[Afvaller herinnering]'
-
     // State variable for reminder update process
     property var updateState: 'beforeStart'
 
@@ -21,6 +18,8 @@ Page {
                 id: remindersUpdateAction
                 iconName: 'back'
                 onTriggered: {
+                    // Page retrieves trash collection dates from the internet on opening.
+                    // Page saves the dates as events when leaving the page.
                     updatingReminders.running = true
                     startRemindersUpdate()
                 }
@@ -204,14 +203,20 @@ Page {
         id: organizer
         manager: "eds" // Evolution Data Server
 
+        // Afvaller events have their own calendar
+        readonly property string afvallerCalendarName: 'Afvaller'
+        property string afvallerCollectionId: ''
+
+        // Period to fetch events for
         Component.onCompleted: {
             var d = new Date()
             // 1st day of last month
             d.setDate(1)
             d.setMonth(d.getMonth() - 1)
             startPeriod = new Date(d)
-            // A year later
+            // End of December, a year later
             d.setYear(d.getFullYear() + 1)
+            d.setMonth(12, 31)
             endPeriod = new Date(d)
         }
 
@@ -237,12 +242,43 @@ Page {
                 console.log('Unknown state: ', updateState)
             }
         }
+
+        onCollectionsChanged: {
+            afvallerCollectionId = getAfvallerCalendarId()
+            if (afvallerCollectionId == null) {
+                createAfvallerCalendar()
+            }
+        }
+    }
+
+    // Separate Afvaller calendar
+
+    function getAfvallerCalendarId() {
+        var collections = organizer.collections;
+        for(var i = 0 ; i < collections.length ; ++i) {
+            var cal = collections[i]
+            // don't show Alarms collection
+            if (cal.name === organizer.afvallerCalendarName) {
+                return cal.collectionId
+            }
+        }
+        return ''
+    }
+
+    function createAfvallerCalendar() {
+        var afvallerCollection = Qt.createQmlObject("import QtOrganizer 5.0; Collection { }", organizer,"");
+        afvallerCollection.name = organizer.afvallerCalendarName
+        afvallerCollection.color = "#000000"
+        afvallerCollection.description = 'Calendar for trash collection dates'
+        organizer.saveCollection(afvallerCollection) // triggers onCollectionsChanged event; getAfvallerCalendarId() will read ID
     }
 
     // Steps in the reminders update process
 
     // Step 1: fetch calendar items from organizer period (a year)
     function startRemindersUpdate() {
+        var eventFilter = Qt.createQmlObject("import QtOrganizer 5.0; CollectionFilter { }", organizer,"");
+        eventFilter.ids = [organizer.afvallerEventCollectionId]
         organizer.fetchItems(new Date(organizer.startPeriod), new Date(organizer.endPeriod))
     }
 
@@ -256,12 +292,8 @@ Page {
         }
         var nRemoved = 0
         for (let k = 0; k < fetchedItems.length; k++) {
-            // console.log('item', k, fetchedItems[k].displayLabel)
-            if (fetchedItems[k].displayLabel.endsWith(afvallerLabel)) {
-                // console.log('remove', k)
-                organizer.removeItem(fetchedItems[k])
-                nRemoved++
-            }
+            organizer.removeItem(fetchedItems[k])
+            nRemoved++
         }
         console.log('Afvaller events removed:', nRemoved)
         updateState = 'oldRemindersRemoved'
@@ -311,17 +343,20 @@ Page {
     // Create event with reminder
     function createAfvallerReminder(date, displayLabel) {
         console.log('createAfvallerReminder()', date.toString(), displayLabel)
-        var afvEvent = Qt.createQmlObject('import QtOrganizer 5.0; Event {}', calendarPage)
+        var afvEvent = Qt.createQmlObject('import QtOrganizer 5.0; Event {}', organizer)
         afvEvent.startDateTime = date
         var d = new Date(date.setMinutes(date.getMinutes() + 15))
         afvEvent.endDateTime = d
-        afvEvent.displayLabel = displayLabel + ' ' + afvallerLabel
+        afvEvent.displayLabel = displayLabel
         // Detail toevoegen: audible reminder
-        var afvReminder = Qt.createQmlObject('import QtOrganizer 5.0; AudibleReminder {}', calendarPage)
+        var afvReminder = Qt.createQmlObject('import QtOrganizer 5.0; AudibleReminder {}', organizer)
         afvReminder.setValue('FieldRepetitionCount', 3)
         afvReminder.setValue('FieldRepetitionDelay', 50) // Seconds; does not seem to work?
         afvReminder.setValue('FieldSecondsBeforeStart', 0)
         afvEvent.setDetail(afvReminder)
+        // Set collection
+        afvEvent.collectionId = organizer.afvallerCollectionId
+        // Save the event
         organizer.saveItem(afvEvent)
     }
 
